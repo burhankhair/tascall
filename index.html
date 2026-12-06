@@ -136,27 +136,39 @@
     if (stopped) return;
     cleanup();
     setStatus(false, 'Waiting for friend…');
-    peer = new Peer(hostId(room));
-    peer.on('call', onIncoming);
+    become('host');
+  }
 
-    peer.on('open', () => {                       // I'm the host, wait for the friend
-      peer.on('connection', c => { if (conn && conn.open) c.close(); else attach(c); });
-    });
+  // Each peer object is checked against `peer` so events from old/destroyed peers are ignored.
+  function become(role) {
+    const me = role === 'host' ? new Peer(hostId(room)) : new Peer();
+    peer = me;
+    me.on('call', c => { if (me === peer) onIncoming(c); });
 
-    peer.on('error', err => {
-      if (err.type === 'unavailable-id') {        // host exists -> I'm the guest
-        peer.destroy();
-        peer = new Peer();
-        peer.on('call', onIncoming);
-        peer.on('open', () => attach(peer.connect(hostId(room), { reliable: true })));
-        peer.on('error', e => retry());
-      } else if (err.type === 'peer-unavailable') {
-        retry();
+    me.on('open', () => {
+      if (me !== peer) return;
+      if (role === 'host') {
+        me.on('connection', c => { if (me !== peer) return; if (conn && conn.open) c.close(); else attach(c); });
       } else {
-        setStatus(false, 'Connection issue, retrying…'); retry();
+        attach(me.connect(hostId(room), { reliable: true }));
       }
     });
-    peer.on('disconnected', () => { if (!conn || !conn.open) retry(); });
+
+    me.on('error', err => {
+      if (me !== peer) return;
+      if (role === 'host' && err.type === 'unavailable-id') {   // someone is already host -> I'm the guest
+        try { me.destroy(); } catch (e) {}
+        become('guest');
+      } else {
+        retry();
+      }
+    });
+
+    me.on('disconnected', () => {
+      if (me !== peer) return;
+      if (conn && conn.open) return;      // data channel still alive, ignore signaling drop
+      retry();
+    });
   }
 
   function attach(c) {
@@ -171,15 +183,16 @@
       if (d && d.type === 'msg' && typeof d.text === 'string')
         addMsg({ me: false, name: String(d.name || 'Friend').slice(0, 20), text: d.text.slice(0, 2000), ts: d.ts || Date.now() });
     });
-    c.on('close', () => { addSys('Friend disconnected'); retry(); });
-    c.on('error', () => retry());
+    c.on('close', () => { if (conn !== c) return; conn = null; addSys('Friend disconnected'); retry(); });
+    c.on('error', () => { if (conn === c) { conn = null; retry(); } });
   }
 
   function retry() {
     if (stopped) return;
+    if (conn && conn.open) return;
     setStatus(false, 'Waiting for friend…');
     clearTimeout(retryTimer);
-    retryTimer = setTimeout(start, 2500);
+    retryTimer = setTimeout(() => { if (!(conn && conn.open)) start(); }, 3000);
   }
   function cleanup() {
     endCall(true);
