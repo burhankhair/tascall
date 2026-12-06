@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Our Chat</title>
+<style>
+  :root { --bg:#0f1115; --panel:#181b22; --line:#262a33; --text:#e8eaf0; --muted:#8b92a3; --me:#4f7cff; --them:#232733; --ok:#3ecf8e; --warn:#f5a524; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  html,body { height:100%; }
+  body { background:var(--bg); color:var(--text); font:16px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
+  .hidden { display:none !important; }
+
+  /* join screen */
+  #join { min-height:100%; display:flex; align-items:center; justify-content:center; padding:20px; }
+  .card { width:100%; max-width:360px; background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:28px; }
+  .card h1 { font-size:22px; margin-bottom:6px; }
+  .card p { color:var(--muted); font-size:14px; margin-bottom:20px; }
+  label { display:block; font-size:13px; color:var(--muted); margin:14px 0 6px; }
+  input { width:100%; padding:12px 14px; background:var(--bg); border:1px solid var(--line); border-radius:10px; color:var(--text); font-size:16px; outline:none; }
+  input:focus { border-color:var(--me); }
+  button { cursor:pointer; border:0; font:inherit; }
+  #go { width:100%; margin-top:22px; padding:13px; border-radius:10px; background:var(--me); color:#fff; font-weight:600; }
+
+  /* chat screen */
+  #chat { height:100dvh; display:flex; flex-direction:column; max-width:720px; margin:0 auto; border-left:1px solid var(--line); border-right:1px solid var(--line); }
+  header { display:flex; align-items:center; justify-content:space-between; padding:14px 16px; background:var(--panel); border-bottom:1px solid var(--line); }
+  header .title { font-weight:600; }
+  header .room { color:var(--muted); font-size:12px; }
+  #status { display:flex; align-items:center; gap:8px; font-size:13px; color:var(--muted); }
+  #dot { width:9px; height:9px; border-radius:50%; background:var(--warn); }
+  #dot.on { background:var(--ok); }
+  #msgs { flex:1; overflow-y:auto; padding:16px; display:flex; flex-direction:column; gap:8px; }
+  .m { max-width:78%; padding:9px 13px; border-radius:16px; background:var(--them); word-wrap:break-word; overflow-wrap:anywhere; white-space:pre-wrap; }
+  .m.me { align-self:flex-end; background:var(--me); color:#fff; border-bottom-right-radius:4px; }
+  .m.them { align-self:flex-start; border-bottom-left-radius:4px; }
+  .m small { display:block; font-size:11px; opacity:.65; margin-top:3px; }
+  .sys { align-self:center; font-size:12px; color:var(--muted); padding:4px 10px; }
+  form { display:flex; gap:8px; padding:12px; padding-bottom:calc(12px + env(safe-area-inset-bottom)); background:var(--panel); border-top:1px solid var(--line); }
+  #text { flex:1; border-radius:22px; }
+  #send { padding:0 20px; border-radius:22px; background:var(--me); color:#fff; font-weight:600; }
+  #send:disabled { opacity:.4; cursor:not-allowed; }
+  #callBtn { padding:6px 12px; border-radius:16px; background:var(--ok); color:#06210f; font-weight:600; font-size:13px; }
+  #callBtn:disabled { opacity:.35; cursor:not-allowed; }
+  #callBar { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px 16px; background:#1d2a22; border-bottom:1px solid var(--line); font-size:14px; }
+  #callBar button { padding:7px 14px; border-radius:16px; font-weight:600; font-size:13px; color:#fff; }
+  .bg { background:var(--ok); color:#06210f !important; } .br { background:#e5484d; } .bn { background:#3a404d; }
+  #callBar .btns { display:flex; gap:8px; }
+  #leave { background:none; color:var(--muted); font-size:13px; }
+</style>
+</head>
+<body>
+
+<div id="join">
+  <div class="card">
+    <h1>💬 Our Chat</h1>
+    <p>Enter the same secret room code on both sides to connect.</p>
+    <label for="name">Your name</label>
+    <input id="name" maxlength="20" placeholder="e.g. Burhan" autocomplete="off">
+    <label for="room">Room code</label>
+    <input id="room" maxlength="40" placeholder="something only you two know" autocomplete="off">
+    <button id="go">Join chat</button>
+  </div>
+</div>
+
+<div id="chat" class="hidden">
+  <header>
+    <div>
+      <div class="title">Our Chat</div>
+      <div class="room" id="roomLabel"></div>
+    </div>
+    <div style="display:flex;align-items:center;gap:14px">
+      <div id="status"><span id="dot"></span><span id="statusText">Connecting…</span></div>
+      <button id="callBtn" disabled>📞 Call</button>
+      <button id="leave">Leave</button>
+    </div>
+  </header>
+  <div id="callBar" class="hidden"><span id="callText"></span><span class="btns" id="callBtns"></span></div>
+  <audio id="remoteAudio" autoplay playsinline></audio>
+  <div id="msgs"></div>
+  <form id="form">
+    <input id="text" placeholder="Type a message…" autocomplete="off" disabled>
+    <button id="send" disabled>Send</button>
+  </form>
+</div>
+
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const msgs = $('msgs'), text = $('text'), send = $('send');
+  let call = null, localStream = null, muted = false;
+  let peer = null, conn = null, room = '', myName = '', stopped = false, retryTimer = null;
+
+  // ---------- helpers ----------
+  const slug = s => s.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+  const hostId = r => 'ourchat-' + r + '-host';
+  const storeKey = () => 'ourchat:' + room;
+  const fmt = ts => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+  function setStatus(on, label) {
+    $('dot').classList.toggle('on', on);
+    $('statusText').textContent = label;
+    text.disabled = send.disabled = !on;
+    $('callBtn').disabled = !on || !!call;
+    if (on) text.focus();
+  }
+  function addSys(t) {
+    const d = document.createElement('div');
+    d.className = 'sys'; d.textContent = t;
+    msgs.appendChild(d); msgs.scrollTop = msgs.scrollHeight;
+  }
+  function addMsg(m, save = true) {
+    const d = document.createElement('div');
+    d.className = 'm ' + (m.me ? 'me' : 'them');
+    d.textContent = m.text;                       // textContent = no XSS
+    const s = document.createElement('small');
+    s.textContent = (m.me ? '' : m.name + ' · ') + fmt(m.ts);
+    d.appendChild(s);
+    msgs.appendChild(d); msgs.scrollTop = msgs.scrollHeight;
+    if (save) {
+      try {
+        const h = JSON.parse(localStorage.getItem(storeKey()) || '[]');
+        h.push(m); localStorage.setItem(storeKey(), JSON.stringify(h.slice(-300)));
+      } catch (e) {}
+    }
+  }
+  function loadHistory() {
+    try { JSON.parse(localStorage.getItem(storeKey()) || '[]').forEach(m => addMsg(m, false)); } catch (e) {}
+  }
+
+  // ---------- connection ----------
+  // Whoever gets there first becomes the "host" peer ID; the other connects to it.
+  // If the connection drops, both sides just re-run start() and re-pair automatically.
+  function start() {
+    if (stopped) return;
+    cleanup();
+    setStatus(false, 'Waiting for friend…');
+    peer = new Peer(hostId(room));
+    peer.on('call', onIncoming);
+
+    peer.on('open', () => {                       // I'm the host, wait for the friend
+      peer.on('connection', c => { if (conn && conn.open) c.close(); else attach(c); });
+    });
+
+    peer.on('error', err => {
+      if (err.type === 'unavailable-id') {        // host exists -> I'm the guest
+        peer.destroy();
+        peer = new Peer();
+        peer.on('call', onIncoming);
+        peer.on('open', () => attach(peer.connect(hostId(room), { reliable: true })));
+        peer.on('error', e => retry());
+      } else if (err.type === 'peer-unavailable') {
+        retry();
+      } else {
+        setStatus(false, 'Connection issue, retrying…'); retry();
+      }
+    });
+    peer.on('disconnected', () => { if (!conn || !conn.open) retry(); });
+  }
+
+  function attach(c) {
+    conn = c;
+    c.on('open', () => {
+      setStatus(true, 'Connected');
+      addSys('Connected 🎉');
+      c.send({ type: 'hello', name: myName });
+    });
+    c.on('data', d => {
+      if (d && d.type === 'hello') { addSys(d.name + ' joined'); return; }
+      if (d && d.type === 'msg' && typeof d.text === 'string')
+        addMsg({ me: false, name: String(d.name || 'Friend').slice(0, 20), text: d.text.slice(0, 2000), ts: d.ts || Date.now() });
+    });
+    c.on('close', () => { addSys('Friend disconnected'); retry(); });
+    c.on('error', () => retry());
+  }
+
+  function retry() {
+    if (stopped) return;
+    setStatus(false, 'Waiting for friend…');
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(start, 2500);
+  }
+  function cleanup() {
+    endCall(true);
+    try { conn && conn.close(); } catch (e) {}
+    try { peer && peer.destroy(); } catch (e) {}
+    conn = peer = null;
+  }
+
+  // ---------- voice call ----------
+  function callUI(label, buttons) {
+    $('callBar').classList.toggle('hidden', !label);
+    $('callText').textContent = label || '';
+    const box = $('callBtns'); box.innerHTML = '';
+    (buttons || []).forEach(([t, cls, fn]) => {
+      const b = document.createElement('button'); b.textContent = t; b.className = cls; b.onclick = fn; box.appendChild(b);
+    });
+    $('callBtn').disabled = !(conn && conn.open) || !!label;
+  }
+  async function getMic() {
+    if (localStream) return localStream;
+    if (!navigator.mediaDevices) throw new Error('Mic needs HTTPS');
+    localStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+    return localStream;
+  }
+  function wireCall(c) {
+    call = c;
+    c.on('stream', st => {
+      $('remoteAudio').srcObject = st; $('remoteAudio').play().catch(() => {});
+      callUI('🎙️ On call', [
+        ['Mute', 'bn', e => { muted = !muted; localStream.getAudioTracks().forEach(t => t.enabled = !muted); e.target.textContent = muted ? 'Unmute' : 'Mute'; }],
+        ['Hang up', 'br', () => { endCall(); }]
+      ]);
+    });
+    c.on('close', () => endCall(true));
+    c.on('error', () => endCall(true));
+  }
+  async function startCall() {
+    if (!conn || !conn.open || call) return;
+    try {
+      const st = await getMic();
+      callUI('Calling…', [['Cancel', 'br', () => endCall()]]);
+      wireCall(peer.call(conn.peer, st));
+    } catch (e) { addSys('Could not access mic: ' + e.message); callUI(null); }
+  }
+  function onIncoming(c) {
+    if (call) { c.close(); return; }
+    callUI('📞 Incoming call…', [
+      ['Accept', 'bg', async () => {
+        try { const st = await getMic(); c.answer(st); wireCall(c); callUI('Connecting…', []); }
+        catch (e) { addSys('Could not access mic: ' + e.message); c.close(); callUI(null); }
+      }],
+      ['Decline', 'br', () => { c.close(); callUI(null); }]
+    ]);
+    c.on('close', () => { if (call !== c) callUI(null); });
+  }
+  function endCall(silent) {
+    const had = !!call;
+    try { call && call.close(); } catch (e) {}
+    call = null; muted = false;
+    if (localStream) { localStream.getTracks().forEach(t => t.stop()); localStream = null; }
+    $('remoteAudio').srcObject = null;
+    callUI(null);
+    if (had && !silent) addSys('Call ended');
+  }
+  $('callBtn').onclick = startCall;
+
+  // ---------- UI ----------
+  $('go').onclick = () => {
+    myName = $('name').value.trim() || 'Me';
+    room = slug($('room').value);
+    if (!room) { $('room').focus(); return; }
+    localStorage.setItem('ourchat:last', JSON.stringify({ n: myName, r: $('room').value }));
+    $('join').classList.add('hidden');
+    $('chat').classList.remove('hidden');
+    $('roomLabel').textContent = 'room: ' + room;
+    stopped = false; msgs.innerHTML = '';
+    loadHistory();
+    start();
+  };
+  $('room').addEventListener('keydown', e => { if (e.key === 'Enter') $('go').click(); });
+  $('name').addEventListener('keydown', e => { if (e.key === 'Enter') $('room').focus(); });
+
+  $('form').onsubmit = e => {
+    e.preventDefault();
+    const t = text.value.trim();
+    if (!t || !conn || !conn.open) return;
+    const m = { type: 'msg', name: myName, text: t, ts: Date.now() };
+    conn.send(m);
+    addMsg({ me: true, name: myName, text: t, ts: m.ts });
+    text.value = '';
+  };
+
+  $('leave').onclick = () => {
+    stopped = true; clearTimeout(retryTimer); cleanup();
+    $('chat').classList.add('hidden'); $('join').classList.remove('hidden');
+  };
+
+  try {
+    const last = JSON.parse(localStorage.getItem('ourchat:last') || 'null');
+    if (last) { $('name').value = last.n; $('room').value = last.r; }
+  } catch (e) {}
+})();
+</script>
+</body>
+</html>
